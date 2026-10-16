@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop Performance Bar
+Comment=Persistent desktop performance information
+Exec=/usr/local/bin/conky-start
+Terminal=false
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true

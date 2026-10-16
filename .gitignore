@@ -1,0 +1,6 @@
+/.venv/
+__pycache__/
+*.pyc
+/camera_detect
+/camera_view
+/detect_image

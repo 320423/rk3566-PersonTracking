@@ -1,0 +1,11 @@
+#!/bin/sh
+
+for attempt in $(seq 1 30); do
+    if xwininfo -root -tree | grep -q '"Desktop": ("xfdesktop"'; then
+        exec /usr/bin/conky -c /root/.config/conky/conky.conf
+    fi
+    sleep 1
+done
+
+echo "Conky: XFCE desktop window did not appear" >&2
+exit 1

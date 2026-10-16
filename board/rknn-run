@@ -1,0 +1,21 @@
+#!/bin/sh
+
+MARKER=/tmp/rknn-npu-active
+
+cleanup() {
+    rm -f "$MARKER"
+}
+
+trap cleanup EXIT INT TERM
+
+if [ "$#" -eq 0 ]; then
+    echo "Usage: rknn-run command [args...]" >&2
+    exit 2
+fi
+
+printf '%s\n' "$$" > "$MARKER"
+"$@" &
+child=$!
+wait "$child"
+status=$?
+exit "$status"

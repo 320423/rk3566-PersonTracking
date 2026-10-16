@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep HDMI display awake
+Wants=display-manager.service
+After=display-manager.service
+
+[Service]
+Type=oneshot
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/var/run/lightdm/root/:0
+ExecStartPre=/bin/sleep 45
+ExecStart=/usr/bin/xset s off -dpms
+
+[Install]
+WantedBy=graphical.target

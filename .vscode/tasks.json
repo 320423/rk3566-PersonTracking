@@ -1,0 +1,26 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Check camera_detect.cpp syntax",
+            "type": "process",
+            "command": "/usr/bin/g++",
+            "args": [
+                "-std=c++11",
+                "-pthread",
+                "-fsyntax-only",
+                "-Iinclude",
+                "-I/usr/include/opencv4",
+                "camera_detect.cpp"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": "$gcc",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        }
+    ]
+}

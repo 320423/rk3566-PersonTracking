@@ -1,5 +1,5 @@
 CXX = g++
-CXXFLAGS = -O2 -std=c++11 -Iinclude -I/usr/include/opencv4
+CXXFLAGS = -O2 -std=c++11 -pthread -Iinclude -I/usr/include/opencv4
 LDLIBS = -lopencv_dnn -lopencv_imgcodecs -lopencv_imgproc -lopencv_highgui -lopencv_videoio -lopencv_core -lrknnrt
 
 detect_image: detect_image.cpp include/rknn_api.h
@@ -10,3 +10,6 @@ camera_view: camera_view.cpp
 
 camera_detect: camera_detect.cpp include/rknn_api.h
 	$(CXX) $(CXXFLAGS) camera_detect.cpp $(LDLIBS) -o camera_detect
+
+tcp_receiver:
+	python3 tcp_receiver.py
