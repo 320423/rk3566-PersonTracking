@@ -4,7 +4,9 @@
 
 ## 目录内容
 
-- `camera_detect.cpp`、`camera_view.cpp`、`detect_image.cpp`、`Makefile`、`include/`：板端 C++ 程序和构建文件。
+- `src/main.cpp`：板端程序入口，负责流程控制和 HDMI 显示。
+- `src/` 中的其他 `.cpp` 与 `include/` 中同名 `.h`：摄像头采集、RKNN 检测和 TCP 帧发送；`include/detection.h` 保存检测结果类型。
+- `Makefile`、`include/rknn_api.h`：板端构建文件和 RKNN 头文件；`tests/`：模块及协议检查。
 - `web_receiver.py`、`tcp_receiver.py`、`tcp_stats_receiver.py`、`requirements.txt`：接收端程序及 Python 依赖。
 - `models/`、`official/`、`board/`：模型与测试素材、官方参考代码、板端配置文件。
 - 根目录中的项目章程、技术方案和测试说明：项目文档。
@@ -16,7 +18,7 @@ VS Code 中按 `Ctrl+Shift+B` 可运行 C++ 语法检查。它只检查代码，
 修改板端代码后，从 WSL 上传到板卡，再在板卡编译：
 
 ```bash
-scp camera_detect.cpp Makefile cat@lubancat:/home/cat/yolo-demo/
+scp -r src include Makefile cat@lubancat:/home/cat/yolo-demo/
 ```
 
 ```bash

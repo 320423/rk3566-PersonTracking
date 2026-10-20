@@ -5,10 +5,13 @@ import socket
 import struct
 import threading
 import time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
 import numpy as np
+
+LABELS = (Path(__file__).resolve().parent / "models" / "coco_80_labels_list.txt").read_text().splitlines()
 
 PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -17,16 +20,41 @@ PAGE = """<!doctype html>
 :root{color-scheme:dark;font-family:system-ui,sans-serif}body{margin:0;background:#101418;color:#e8edf2}
 header{padding:14px 22px;border-bottom:1px solid #2b333b}main{max-width:1100px;margin:18px auto;padding:0 16px}
 .layout{display:grid;grid-template-columns:1fr 270px;gap:16px}.panel{background:#171d22;border:1px solid #2b333b;border-radius:6px;padding:12px}
-img{display:block;width:100%;background:#000;border-radius:4px}h1{margin:0;font-size:18px;font-weight:600}
+canvas{display:block;width:100%;background:#000;border-radius:4px}h1{margin:0;font-size:18px;font-weight:600}
 h2{margin:0 0 12px;font-size:14px;color:#9eabb7}dl{display:grid;grid-template-columns:1fr auto;gap:10px 12px;margin:0}
 dt{color:#9eabb7}dd{margin:0;font-variant-numeric:tabular-nums}.targets{margin-top:18px;color:#b9e7c0;line-height:1.7}.offline{color:#f0a6a6}
 @media(max-width:700px){.layout{grid-template-columns:1fr}}
 </style></head><body><header><h1>WEVST 边缘视觉传输监控</h1></header><main><div class="layout">
-<section class="panel"><img src="/video.mjpg" alt="远端视频流"></section><aside class="panel"><h2>实时指标</h2>
+<section class="panel"><canvas id="video" width="640" height="480" aria-label="远端视频流"></canvas></section><aside class="panel"><h2>实时指标</h2>
 <dl><dt>连接</dt><dd id="connected">等待</dd><dt>帧号</dt><dd id="frame">-</dd><dt>接收 FPS</dt><dd id="fps">-</dd>
 <dt>端到端延迟</dt><dd id="latency">-</dd><dt>码率</dt><dd id="bitrate">-</dd><dt>检测数量</dt><dd id="count">-</dd></dl>
 <div class="targets" id="targets">等待板卡连接</div></aside></div></main>
 <script>
+const labels=__LABELS__;
+const video=document.getElementById('video'),ctx=video.getContext('2d');
+let displayedFrame=null;
+async function renderFrame(){try{
+const response=await fetch('/api/frame',{cache:'no-store'});
+if(response.status===200){
+const metadata=JSON.parse(response.headers.get('X-Frame-Metadata'));
+const blob=await response.blob();
+if(metadata.frame_id!==displayedFrame){
+const image=await createImageBitmap(blob);
+try{
+video.width=image.width;video.height=image.height;
+ctx.drawImage(image,0,0);
+ctx.strokeStyle='#00ff00';ctx.fillStyle='#00ff00';ctx.lineWidth=2;ctx.font='16px sans-serif';
+for(const box of metadata.detections){
+ctx.strokeRect(box.x,box.y,box.w,box.h);
+const text=(labels[box.class_id]??box.class_id)+' '+(box.score*100).toFixed(1)+'%';
+ctx.fillText(text,Math.max(0,box.x),Math.max(16,box.y-4));
+}
+displayedFrame=metadata.frame_id;
+}finally{image.close();}
+}
+}
+}catch(_){}finally{setTimeout(renderFrame,50);}}
+renderFrame();
 async function refresh(){try{const d=await(await fetch('/api/status')).json();
 for(const [id,value] of Object.entries({connected:d.connected?'已连接':'等待',frame:d.frame_id??'-',
 fps:d.fps?d.fps.toFixed(2):'-',latency:d.latency_ms?d.latency_ms.toFixed(1)+' ms':'-',
@@ -86,12 +114,25 @@ def receive_loop(port):
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path=="/":
-            body=PAGE.encode(); self.send_response(200); self.send_header("Content-Type","text/html; charset=utf-8")
+            body=PAGE.replace("__LABELS__",json.dumps(LABELS)).encode(); self.send_response(200); self.send_header("Content-Type","text/html; charset=utf-8")
             self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
         elif self.path=="/api/status":
             body=json.dumps(state.status(),ensure_ascii=False).encode(); self.send_response(200)
             self.send_header("Content-Type","application/json"); self.send_header("Cache-Control","no-store")
             self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
+        elif self.path=="/api/frame":
+            # 图像和检测框在同一把锁下取快照，浏览器按同一响应绘制。
+            with state.lock:
+                jpeg=state.jpeg
+                metadata={"frame_id":state.frame_id,"detections":state.targets}
+            self.send_response(200 if jpeg else 204)
+            self.send_header("Cache-Control","no-store")
+            if jpeg:
+                self.send_header("Content-Type","image/jpeg")
+                self.send_header("X-Frame-Metadata",json.dumps(metadata))
+                self.send_header("Content-Length",str(len(jpeg)))
+            self.end_headers()
+            if jpeg:self.wfile.write(jpeg)
         elif self.path=="/video.mjpg":
             self.send_response(200); self.send_header("Content-Type","multipart/x-mixed-replace; boundary=frame"); self.end_headers()
             try:

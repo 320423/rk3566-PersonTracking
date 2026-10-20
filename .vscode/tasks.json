@@ -2,7 +2,7 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Check camera_detect.cpp syntax",
+            "label": "Check board C++ syntax",
             "type": "process",
             "command": "/usr/bin/g++",
             "args": [
@@ -11,7 +11,10 @@
                 "-fsyntax-only",
                 "-Iinclude",
                 "-I/usr/include/opencv4",
-                "camera_detect.cpp"
+                "src/main.cpp",
+                "src/latest_frame_camera.cpp",
+                "src/rknn_detector.cpp",
+                "src/receiver_client.cpp"
             ],
             "options": {
                 "cwd": "${workspaceFolder}"

@@ -11,6 +11,10 @@
 *****************************************************************************/
 
 
+/* rknn_api.h：瑞芯微提供的 RKNN Runtime C 接口声明。
+ * 本工程通过它创建模型上下文、设置输入、运行 NPU 并读取输出。
+ * 上方是原文件版权声明；调用方式见本工程 rknn_detector.cpp。
+ */
 #ifndef _RKNN_API_H
 #define _RKNN_API_H
 
@@ -748,7 +752,7 @@ int rknn_set_input_shapes(rknn_context ctx, uint32_t n_inputs, rknn_tensor_attr 
 int rknn_mem_sync(rknn_context context, rknn_tensor_mem* mem, rknn_mem_sync_mode mode);
 
 #ifdef __cplusplus
-} //extern "C"
+}//extern "C"
 #endif
 
 #endif  //_RKNN_API_H
