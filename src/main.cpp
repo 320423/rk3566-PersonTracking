@@ -14,6 +14,7 @@
 #include <QPen>
 #include <QStringList>
 #include <QTimer>
+#include <QWindow>
 
 #include <opencv2/imgproc.hpp>
 
@@ -28,9 +29,15 @@ int main(int argc, char** argv) {
     return 1;
   }
   QApplication app(argc, argv);
+  std::atomic<bool> preview_enabled{true};
   Dashboard dashboard(QString::fromLocal8Bit(argv[1]).section('/', -1),
       argc == 5 ? QString("%1:%2").arg(argv[3], argv[4]) : QString());
   dashboard.showFullScreen();
+  // 只有 Qt 主线程读取窗口状态，工作线程只读是否需要准备预览。
+  QObject::connect(dashboard.windowHandle(), &QWindow::visibilityChanged, &dashboard,
+                   [&](QWindow::Visibility visibility) {
+    preview_enabled = visibility != QWindow::Minimized && visibility != QWindow::Hidden;
+  });
 
   // 工作线程覆盖最新快照；Qt 主线程不等待采集、NPU 或网络发送。
   struct Snapshot {
@@ -71,13 +78,16 @@ int main(int argc, char** argv) {
       }
       cv::Mat frame;
       std::vector<uchar> jpeg;
+      std::vector<Detection> detections;
+      QImage output;
+      QFont font("Noto Sans CJK SC", 10);
+      font.setBold(true);
       auto last_report = std::chrono::steady_clock::now();
       int frames = 0;
       double fps = 0;
       uint64_t frame_id = 0;
       while (running && camera.next(frame, jpeg)) {
         if (frame.empty()) continue;
-        std::vector<Detection> detections;
         DetectTimings timings;
         if (!detector.detect(frame, detections, timings)) {
           fail("模型推理失败，请检查终端日志");
@@ -85,13 +95,27 @@ int main(int argc, char** argv) {
         }
         // 先发送原始 JPEG 和同帧结果，Qt 叠框不改变网页图像或协议。
         receiver.send_frame(frame_id++, jpeg, detections);
-        cv::Mat rgb;
+        ++frames;
+        const auto now = std::chrono::steady_clock::now();
+        const double elapsed = std::chrono::duration<double>(now - last_report).count();
+        if (elapsed >= 1.0) {
+          fps = frames / elapsed;
+          std::fprintf(stderr,
+              "[perf] pre=%.1fms npu=%.1fms decode=%.1fms nms=%.1fms post=%.1fms candidates=%zu kept=%zu fps=%.2f\n",
+              timings.preprocess_ms, timings.npu_ms, timings.decode_ms,
+              timings.nms_ms, timings.postprocess_ms, timings.candidates, timings.kept, fps);
+          frames = 0;
+          last_report = now;
+        }
+        if (!preview_enabled) continue;
+
+        // 直接写入 QImage 自有的内存。若界面仍持有旧图，则另分配一帧。
+        if (output.size() != QSize(frame.cols, frame.rows) || !output.isDetached()) {
+          output = QImage(frame.cols, frame.rows, QImage::Format_RGB888);
+        }
+        cv::Mat rgb(frame.rows, frame.cols, CV_8UC3, output.bits(), output.bytesPerLine());
         cv::cvtColor(frame, rgb, cv::COLOR_BGR2RGB);
-        QImage output = QImage(rgb.data, rgb.cols, rgb.rows,
-                               static_cast<int>(rgb.step), QImage::Format_RGB888).copy();
         QPainter painter(&output);
-        QFont font("Noto Sans CJK SC", 10);
-        font.setBold(true);
         painter.setFont(font);
         QStringList rows;
         for (const auto& item : detections) {
@@ -107,21 +131,9 @@ int main(int argc, char** argv) {
           rows << QString("%1   %2%").arg(name).arg(item.score * 100.0, 0, 'f', 1);
         }
         painter.end();
-        ++frames;
-        const auto now = std::chrono::steady_clock::now();
-        const double elapsed = std::chrono::duration<double>(now - last_report).count();
-        if (elapsed >= 1.0) {
-          fps = frames / elapsed;
-          std::fprintf(stderr,
-              "[perf] pre=%.1fms npu=%.1fms decode=%.1fms nms=%.1fms post=%.1fms candidates=%zu kept=%zu fps=%.2f\n",
-              timings.preprocess_ms, timings.npu_ms, timings.decode_ms,
-              timings.nms_ms, timings.postprocess_ms, timings.candidates, timings.kept, fps);
-          frames = 0;
-          last_report = now;
-        }
         std::lock_guard<std::mutex> lock(mutex);
-        latest.frame = output;
-        latest.rows = rows;
+        latest.frame.swap(output);
+        latest.rows.swap(rows);
         latest.fps = fps;
         latest.npu_ms = timings.npu_ms;
         latest.connected = receiver.is_connected();
@@ -141,6 +153,7 @@ int main(int argc, char** argv) {
   QTimer refresh;
   int failure = 0;
   QObject::connect(&refresh, &QTimer::timeout, [&] {
+    if (!preview_enabled) return;
     Snapshot snapshot;
     {
       std::lock_guard<std::mutex> lock(mutex);

@@ -43,7 +43,7 @@ class LatestFrameCamera {
   // mutex_ 同时保护 latest_jpeg_、frame_ready_ 和 done_。
   std::mutex mutex_;
   std::condition_variable ready_;
-  cv::Mat latest_jpeg_;
+  std::vector<uchar> latest_jpeg_;
   bool frame_ready_ = false;  // 是否有尚未被主线程取走的画面。
   bool done_ = false;         // 采集线程是否已经退出。
   // atomic 允许采集线程和主线程安全地读写停止标志。

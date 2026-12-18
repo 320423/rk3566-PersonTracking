@@ -8,6 +8,7 @@
 #ifndef WEVST_RKNN_DETECTOR_H
 #define WEVST_RKNN_DETECTOR_H
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -48,7 +49,9 @@ class RknnDetector {
   // std::vector 是可变长数组；模型字节在 RKNN 上下文存续期间保留。
   std::vector<char> model_;
   std::vector<std::string> labels_;
-  std::vector<int8_t> quantized_input_;  // INT8 输入缓冲区，在帧间复用。
+  std::array<int8_t, 256> quantization_lut_{};
+  cv::Mat resized_;      // 缩放后的 BGR 图像，帧间复用。
+  cv::Mat model_input_;  // 连续的 RGB 输入，类型由模型决定。
 };
 
 #endif

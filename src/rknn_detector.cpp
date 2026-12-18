@@ -65,6 +65,20 @@ bool RknnDetector::load(const char* model_path, const char* labels_path) {
                  input_attr_.n_elems, ret);
     return false;
   }
+  if (input_attr_.type == RKNN_TENSOR_INT8) {
+    if (!std::isfinite(input_attr_.scale) || input_attr_.scale <= 0) {
+      std::fprintf(stderr, "Invalid INT8 input scale: %g\n", input_attr_.scale);
+      return false;
+    }
+    // 像素只有 256 种取值，按模型参数预先计算归一化、舍入和饱和结果。
+    for (size_t i = 0; i < quantization_lut_.size(); ++i) {
+      const float normalized = static_cast<float>(i) / 255.0f;
+      const float value = normalized / input_attr_.scale + input_attr_.zp;
+      quantization_lut_[i] = static_cast<int8_t>(
+          std::lround(std::max(-128.0f, std::min(127.0f, value))));
+    }
+    model_input_.create(640, 640, CV_8SC3);
+  }
   return true;
 }
 
@@ -82,39 +96,36 @@ bool RknnDetector::detect(const cv::Mat& frame,
   detections.clear();
   // 摄像头图像是 BGR；模型要求 640x640 的 RGB 输入。
   const auto frame_start = std::chrono::steady_clock::now();
-  cv::Mat resized, rgb;
-  cv::resize(frame, resized, cv::Size(640, 640));
-  cv::cvtColor(resized, rgb, cv::COLOR_BGR2RGB);
-  timings.preprocess_ms = std::chrono::duration<double, std::milli>(
-                              std::chrono::steady_clock::now() - frame_start)
-                              .count();
+  cv::resize(frame, resized_, cv::Size(640, 640));
 
   // input.buf 指向本帧像素；rknn_inputs_set 在 rknn_run 前接收该输入。
   rknn_input input{};
   input.index = 0;
   if (input_attr_.type == RKNN_TENSOR_INT8) {
-    // INT8 模型需要按 scale 和 zp 将像素量化到 -128 至 127。
-    quantized_input_.resize(640 * 640 * 3);
-    for (int i = 0; i < 640 * 640 * 3; ++i) {
-      // 量化参数作用于归一化像素，必须先除以 255。
-      const float normalized = static_cast<float>(rgb.data[i]) / 255.0f;
-      const int value = static_cast<int>(std::lround(
-          normalized / input_attr_.scale + input_attr_.zp));
-      quantized_input_[i] = static_cast<int8_t>(
-          std::max(-128, std::min(127, value)));
+    // 直接从 BGR 查表写入 INT8 RGB，省去中间的整帧 RGB 图像。
+    for (int y = 0; y < resized_.rows; ++y) {
+      const uchar* src = resized_.ptr<uchar>(y);
+      int8_t* dst = model_input_.ptr<int8_t>(y);
+      for (int x = 0; x < resized_.cols * 3; x += 3) {
+        dst[x]     = quantization_lut_[src[x + 2]];
+        dst[x + 1] = quantization_lut_[src[x + 1]];
+        dst[x + 2] = quantization_lut_[src[x]];
+      }
     }
-    input.buf = quantized_input_.data();
     input.type = RKNN_TENSOR_INT8;
   } else {
-    input.buf = rgb.data;
+    cv::cvtColor(resized_, model_input_, cv::COLOR_BGR2RGB);
     input.type = RKNN_TENSOR_UINT8;
   }
-  input.size = 640 * 640 * 3;
+  input.buf = model_input_.data;
+  input.size = input_attr_.n_elems;
   // NHWC 表示数据按高度、宽度、通道依次排列。
   input.fmt = RKNN_TENSOR_NHWC;
 
   // want_float=1 要求 RKNN 将输出转换为浮点数，便于后续按概率解码。
   const auto npu_start = std::chrono::steady_clock::now();
+  timings.preprocess_ms = std::chrono::duration<double, std::milli>(
+                              npu_start - frame_start).count();
   int ret = rknn_inputs_set(context_, 1, &input);
   if (ret == RKNN_SUCC) ret = rknn_run(context_, nullptr);
   rknn_output output[3]{};

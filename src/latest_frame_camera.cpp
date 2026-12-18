@@ -40,8 +40,8 @@ void LatestFrameCamera::capture_loop() {
     {
       // lock_guard 在作用域开始时加锁，离开花括号时自动解锁。
       std::lock_guard<std::mutex> lock(mutex_);
-      // 覆盖上一帧而不是排队；copyTo 让共享缓冲区拥有自己的像素数据。
-      captured.copyTo(latest_jpeg_);
+      // 驱动可能复用采集内存，只在这里保留一份独立的原始 JPEG。
+      latest_jpeg_.assign(captured.data, captured.data + captured.total());
       frame_ready_ = true;
     }
     // 唤醒可能正在 next() 中等待画面的主线程。
@@ -63,7 +63,8 @@ bool LatestFrameCamera::next(cv::Mat& frame, std::vector<uchar>& jpeg) {
   if (!running_) return false;
   // done_ 为真时仍可能剩下一帧，先交付该帧，再在下次调用返回 false。
   if (!frame_ready_ && done_) return false;
-  jpeg.assign(latest_jpeg_.data, latest_jpeg_.data + latest_jpeg_.total());
+  // 交换缓冲区所有权，采集线程可立即复用上一帧的空间，不会覆盖正在发送的帧。
+  jpeg.swap(latest_jpeg_);
   frame_ready_ = false;
   lock.unlock();
   // 仅解码主线程选中的最新帧；原始字节保持不变，直接用于网络传输。

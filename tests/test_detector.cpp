@@ -1,12 +1,20 @@
+#include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <utility>
 #include <vector>
+
+#include <opencv2/imgproc.hpp>
 
 #include "rknn_detector.h"
 
 namespace {
 std::vector<float> output_values[3];
 int release_count = 0;
+rknn_tensor_type input_type = RKNN_TENSOR_UINT8;
+float input_scale = 1.0f / 255.0f;
+int zero_point = -128;
+std::vector<uchar> input_bytes;
 }
 
 extern "C" int rknn_init(rknn_context* context, void*, uint32_t, uint32_t,
@@ -28,7 +36,9 @@ extern "C" int rknn_query(rknn_context, rknn_query_cmd cmd, void* info, uint32_t
     auto* attr = static_cast<rknn_tensor_attr*>(info);
     if (cmd == RKNN_QUERY_INPUT_ATTR) {
       attr->n_elems = 640 * 640 * 3;
-      attr->type = RKNN_TENSOR_UINT8;
+      attr->type = input_type;
+      attr->scale = input_scale;
+      attr->zp = zero_point;
     } else if (cmd == RKNN_QUERY_OUTPUT_ATTR) {
       attr->n_dims = 4;
       attr->dims[1] = 255;
@@ -39,7 +49,11 @@ extern "C" int rknn_query(rknn_context, rknn_query_cmd cmd, void* info, uint32_t
   return RKNN_SUCC;
 }
 
-extern "C" int rknn_inputs_set(rknn_context, uint32_t, rknn_input[]) {
+extern "C" int rknn_inputs_set(rknn_context, uint32_t count, rknn_input inputs[]) {
+  assert(count == 1 && inputs[0].fmt == RKNN_TENSOR_NHWC);
+  assert(inputs[0].type == input_type && inputs[0].size == 640 * 640 * 3);
+  const auto* data = static_cast<const uchar*>(inputs[0].buf);
+  input_bytes.assign(data, data + inputs[0].size);
   return RKNN_SUCC;
 }
 
@@ -77,4 +91,27 @@ int main() {
   assert(detections[0].box == cv::Rect(315, 235, 10, 9));
   assert(timings.candidates == 1 && timings.kept == 1);
   assert(release_count == 1);
+  assert(input_bytes[0] == 30 && input_bytes[1] == 20 && input_bytes[2] == 10);
+
+  // 覆盖全部 256 个像素值和两种模型参数，逐字节比对原始逐像素量化公式。
+  input_type = RKNN_TENSOR_INT8;
+  cv::Mat ramp(640, 640, CV_8UC3);
+  for (size_t i = 0; i < ramp.total() * 3; ++i) ramp.data[i] = static_cast<uchar>(i);
+  for (auto params : {std::make_pair(1.0f / 255.0f, -128), std::make_pair(0.002f, -93)}) {
+    input_scale = params.first;
+    zero_point = params.second;
+    RknnDetector quantized;
+    assert(quantized.load("/dev/null", "/dev/null"));
+    for (const cv::Mat& source : {ramp, frame}) {
+      assert(quantized.detect(source, detections, timings));
+      cv::Mat resized, rgb;
+      cv::resize(source, resized, cv::Size(640, 640));
+      cv::cvtColor(resized, rgb, cv::COLOR_BGR2RGB);
+      for (size_t i = 0; i < input_bytes.size(); ++i) {
+        const long value = std::lround((rgb.data[i] / 255.0f) / input_scale + zero_point);
+        assert(input_bytes[i] == static_cast<uchar>(std::max(-128L, std::min(127L, value))));
+      }
+    }
+  }
+  return 0;
 }
