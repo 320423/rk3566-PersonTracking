@@ -2,3 +2,5 @@
 __pycache__/
 *.pyc
 /camera_detect
+/main
+/build/

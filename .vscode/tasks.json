@@ -4,17 +4,9 @@
         {
             "label": "Check board C++ syntax",
             "type": "process",
-            "command": "/usr/bin/g++",
+            "command": "/usr/bin/make",
             "args": [
-                "-std=c++11",
-                "-pthread",
-                "-fsyntax-only",
-                "-Iinclude",
-                "-I/usr/include/opencv4",
-                "src/main.cpp",
-                "src/latest_frame_camera.cpp",
-                "src/rknn_detector.cpp",
-                "src/receiver_client.cpp"
+                "check-syntax"
             ],
             "options": {
                 "cwd": "${workspaceFolder}"

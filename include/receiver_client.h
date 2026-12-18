@@ -28,6 +28,7 @@ class ReceiverClient {
 
   // host 可以是 IP 或主机名；port 是端口字符串。连接失败返回 false。
   bool connect_to(const char* host, const char* port);
+  bool is_connected() const { return fd_ >= 0; }
   // 原样发送摄像头 JPEG，并附带同一帧的检测框；不进行二次压缩。
   void send_frame(uint64_t frame_id, const std::vector<uchar>& jpeg,
                   const std::vector<Detection>& detections);

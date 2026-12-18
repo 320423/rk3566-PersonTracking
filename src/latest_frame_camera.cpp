@@ -59,7 +59,8 @@ bool LatestFrameCamera::next(cv::Mat& frame, std::vector<uchar>& jpeg) {
   // cv::Mat& 是引用：函数把新画面写入调用者传来的 frame。
   // wait 暂时释放锁，让采集线程写入；谓词可防止虚假唤醒。
   std::unique_lock<std::mutex> lock(mutex_);
-  ready_.wait(lock, [&] { return frame_ready_ || done_; });
+  ready_.wait(lock, [&] { return frame_ready_ || done_ || !running_; });
+  if (!running_) return false;
   // done_ 为真时仍可能剩下一帧，先交付该帧，再在下次调用返回 false。
   if (!frame_ready_ && done_) return false;
   jpeg.assign(latest_jpeg_.data, latest_jpeg_.data + latest_jpeg_.total());
@@ -71,7 +72,10 @@ bool LatestFrameCamera::next(cv::Mat& frame, std::vector<uchar>& jpeg) {
 }
 
 void LatestFrameCamera::stop() {
-  running_ = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    running_ = false;
+  }
   ready_.notify_one();
   // join 等待采集线程结束，之后才能安全释放它正在使用的 camera_。
   if (thread_.joinable()) thread_.join();

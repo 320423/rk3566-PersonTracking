@@ -1,101 +1,170 @@
+#include <algorithm>
+#include <atomic>
 #include <chrono>
-#include <cstdint>
 #include <cstdio>
-#include <string>
+#include <exception>
+#include <mutex>
+#include <thread>
 #include <vector>
 
-#include <opencv2/highgui.hpp>
+#include <QApplication>
+#include <QImage>
+#include <QFont>
+#include <QPainter>
+#include <QPen>
+#include <QStringList>
+#include <QTimer>
+
 #include <opencv2/imgproc.hpp>
 
+#include "dashboard.h"
 #include "latest_frame_camera.h"
 #include "receiver_client.h"
 #include "rknn_detector.h"
 
-// main 只组织程序流程：初始化、逐帧处理、显示以及退出。
-// 摄像头、检测、网络各自封装在独立类中；修改一个模块时先看对应文件。
-// #include 引入声明；类的接口写在 .h，具体实现写在同名 .cpp。
-// main 的 argc 是参数个数，argv 是参数数组；return 0 表示正常结束。
 int main(int argc, char** argv) {
-  // 参数有两种合法形式：模型+标签，或再加接收端主机与端口。
   if (argc != 3 && argc != 5) {
     std::fprintf(stderr, "Usage: %s model.rknn labels.txt [receiver_host receiver_port]\n", argv[0]);
     return 1;
   }
+  QApplication app(argc, argv);
+  Dashboard dashboard(QString::fromLocal8Bit(argv[1]).section('/', -1),
+      argc == 5 ? QString("%1:%2").arg(argv[3], argv[4]) : QString());
+  dashboard.showFullScreen();
 
-  // 局部对象离开 main 时会自动调用析构函数，关闭网络连接和 RKNN。
-  ReceiverClient receiver;
-  if (argc == 5 && !receiver.connect_to(argv[3], argv[4])) {
-    std::fprintf(stderr, "Receiver %s:%s unavailable; running locally\n",
-                 argv[3], argv[4]);
-  }
-
-  RknnDetector detector;
-  if (!detector.load(argv[1], argv[2])) return 1;
-
+  // 工作线程覆盖最新快照；Qt 主线程不等待采集、NPU 或网络发送。
+  struct Snapshot {
+    QImage frame;
+    QStringList rows;
+    double fps = 0;
+    double npu_ms = 0;
+    bool connected = false;
+    bool ready = false;
+    QString error;
+  } latest;
+  std::mutex mutex;
   LatestFrameCamera camera;
-  if (!camera.open("/dev/video9")) {
-    std::fprintf(stderr, "Cannot open /dev/video9\n");
-    return 1;
-  }
-
-  cv::namedWindow("WEVST detection", cv::WINDOW_AUTOSIZE);
-  // cv::Mat 保存图像；steady_clock 用于计算处理速度，不受系统时间校准影响。
-  cv::Mat frame;
-  std::vector<uchar> jpeg;
-  auto last_report = std::chrono::steady_clock::now();
-  int frames = 0;
-  uint64_t frame_id = 0;
-
-  // next() 只取得最新一帧；检测慢于摄像头时不会积压旧画面。
-  // while 条件为真时反复处理；break 退出循环，continue 跳到下一帧。
-  while (camera.next(frame, jpeg)) {
-    if (frame.empty()) continue;
-
-    std::vector<Detection> detections;
-    DetectTimings timings;
-    // detect 将本帧的检测框和耗时写入这两个输出参数。
-    if (!detector.detect(frame, detections, timings)) break;
-
-    // 先发送原始 JPEG 与同帧检测结果；网页负责叠加，HDMI 在下面绘图。
-    receiver.send_frame(frame_id, jpeg, detections);
-    ++frame_id;
-
-    // 检测器返回原始画面坐标，入口层负责把结果画到 HDMI 图像上。
-    // const auto& 逐个引用结果，不复制整个 Detection 对象。
-    for (const auto& item : detections) {
-      const std::string name = detector.label(item.class_id);
-      cv::rectangle(frame, item.box, cv::Scalar(0, 255, 0), 2);
-      cv::putText(frame, name + " " + cv::format("%.2f", item.score),
-                  item.box.tl(), cv::FONT_HERSHEY_SIMPLEX, 0.55,
-                  cv::Scalar(0, 255, 0), 2);
+  std::mutex camera_lifecycle;
+  std::atomic<bool> running{true};
+  std::thread processor([&] {
+    auto fail = [&](const QString& message) {
+      std::fprintf(stderr, "%s\n", message.toUtf8().constData());
+      std::lock_guard<std::mutex> lock(mutex);
+      latest.error = message;
+    };
+    try {
+      ReceiverClient receiver;
+      if (argc == 5 && !receiver.connect_to(argv[3], argv[4]))
+        std::fprintf(stderr, "Receiver %s:%s unavailable; running locally\n", argv[3], argv[4]);
+      RknnDetector detector;
+      if (!detector.load(argv[1], argv[2])) {
+        fail("检测模型加载失败，请检查模型路径与终端日志");
+        return;
+      }
+      {
+        std::lock_guard<std::mutex> lock(camera_lifecycle);
+        if (!running) return;
+        if (!camera.open("/dev/video9")) {
+          fail("无法打开摄像头 /dev/video9");
+          return;
+        }
+      }
+      cv::Mat frame;
+      std::vector<uchar> jpeg;
+      auto last_report = std::chrono::steady_clock::now();
+      int frames = 0;
+      double fps = 0;
+      uint64_t frame_id = 0;
+      while (running && camera.next(frame, jpeg)) {
+        if (frame.empty()) continue;
+        std::vector<Detection> detections;
+        DetectTimings timings;
+        if (!detector.detect(frame, detections, timings)) {
+          fail("模型推理失败，请检查终端日志");
+          break;
+        }
+        // 先发送原始 JPEG 和同帧结果，Qt 叠框不改变网页图像或协议。
+        receiver.send_frame(frame_id++, jpeg, detections);
+        cv::Mat rgb;
+        cv::cvtColor(frame, rgb, cv::COLOR_BGR2RGB);
+        QImage output = QImage(rgb.data, rgb.cols, rgb.rows,
+                               static_cast<int>(rgb.step), QImage::Format_RGB888).copy();
+        QPainter painter(&output);
+        QFont font("Noto Sans CJK SC", 10);
+        font.setBold(true);
+        painter.setFont(font);
+        QStringList rows;
+        for (const auto& item : detections) {
+          const QString name = QString::fromStdString(detector.label(item.class_id));
+          painter.setPen(QPen(QColor("#b2e875"), 2));
+          painter.drawRect(item.box.x, item.box.y, item.box.width, item.box.height);
+          const QString title = QString("%1  %2%").arg(name).arg(item.score * 100.0, 0, 'f', 0);
+          const QRect badge(item.box.x, std::max(0, item.box.y - 25),
+                            painter.fontMetrics().horizontalAdvance(title) + 18, 23);
+          painter.fillRect(badge, QColor("#b2e875"));
+          painter.setPen(QColor("#142013"));
+          painter.drawText(badge.adjusted(9, 0, -5, 0), Qt::AlignVCenter, title);
+          rows << QString("%1   %2%").arg(name).arg(item.score * 100.0, 0, 'f', 1);
+        }
+        painter.end();
+        ++frames;
+        const auto now = std::chrono::steady_clock::now();
+        const double elapsed = std::chrono::duration<double>(now - last_report).count();
+        if (elapsed >= 1.0) {
+          fps = frames / elapsed;
+          std::fprintf(stderr,
+              "[perf] pre=%.1fms npu=%.1fms decode=%.1fms nms=%.1fms post=%.1fms candidates=%zu kept=%zu fps=%.2f\n",
+              timings.preprocess_ms, timings.npu_ms, timings.decode_ms,
+              timings.nms_ms, timings.postprocess_ms, timings.candidates, timings.kept, fps);
+          frames = 0;
+          last_report = now;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        latest.frame = output;
+        latest.rows = rows;
+        latest.fps = fps;
+        latest.npu_ms = timings.npu_ms;
+        latest.connected = receiver.is_connected();
+        latest.ready = true;
+      }
+      if (running) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (latest.error.isEmpty()) latest.error = "摄像头画面已停止";
+      }
+    } catch (const std::exception& error) {
+      fail(QString("检测停止：%1").arg(QString::fromLocal8Bit(error.what())));
     }
+    std::lock_guard<std::mutex> lock(camera_lifecycle);
+    camera.stop();
+  });
 
-    ++frames;
-    const auto now = std::chrono::steady_clock::now();
-    // 每隔至少一秒统计一次 FPS；显示文字只在统计时叠加到当前帧。
-    const double elapsed = std::chrono::duration<double>(now - last_report).count();
-    if (elapsed >= 1.0) {
-      const double fps = frames / elapsed;
-      std::fprintf(stderr,
-                   "[perf] pre=%.1fms npu=%.1fms decode=%.1fms nms=%.1fms post=%.1fms candidates=%zu kept=%zu fps=%.2f\n",
-                   timings.preprocess_ms, timings.npu_ms, timings.decode_ms,
-                   timings.nms_ms, timings.postprocess_ms, timings.candidates,
-                   timings.kept, fps);
-      cv::putText(frame, cv::format("pre %.1f  NPU %.1f  post %.1f ms  %.2f FPS",
-                                   timings.preprocess_ms, timings.npu_ms,
-                                   timings.postprocess_ms, fps),
-                  cv::Point(8, 24), cv::FONT_HERSHEY_SIMPLEX, 0.65,
-                  cv::Scalar(0, 0, 255), 2);
-      frames = 0;
-      last_report = now;
+  QTimer refresh;
+  int failure = 0;
+  QObject::connect(&refresh, &QTimer::timeout, [&] {
+    Snapshot snapshot;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (!latest.ready && latest.error.isEmpty()) return;
+      snapshot = latest;
+      latest.ready = false;
     }
-    // imshow 更新窗口，waitKey 处理窗口事件并读取按键；按 q 退出。
-    cv::imshow("WEVST detection", frame);
-    if ((cv::waitKey(1) & 0xff) == 'q') break;
+    if (!snapshot.error.isEmpty()) {
+      failure = 1;
+      dashboard.showError(snapshot.error);
+      refresh.stop();
+    } else {
+      dashboard.updateFrame(snapshot.frame, snapshot.rows, snapshot.fps,
+                            snapshot.npu_ms, snapshot.connected);
+    }
+  });
+  refresh.start(33);
+  const int result = app.exec();
+  running = false;
+  {
+    std::lock_guard<std::mutex> lock(camera_lifecycle);
+    camera.stop();
   }
-
-  // 显式停止采集并关闭显示窗口；其他局部对象由析构函数释放资源。
-  camera.stop();
-  cv::destroyAllWindows();
-  return 0;
+  processor.join();
+  std::fprintf(stderr, "结束运行\n");
+  return failure ? failure : result;
 }

@@ -15,6 +15,12 @@ class AppLinkTest(unittest.TestCase):
             capture_output=True,
             text=True,
         ).stdout.split()
+        qt_flags = subprocess.run(
+            ["pkg-config", "--cflags", "--libs", "Qt5Widgets", "Qt5DBus"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.split()
 
         with tempfile.TemporaryDirectory() as directory:
             stub = Path(directory) / "rknn_stub.o"
@@ -32,10 +38,10 @@ class AppLinkTest(unittest.TestCase):
 
             build = subprocess.run(
                 [
-                    "g++", "-std=c++11", "-pthread", "-I.", "-Iinclude",
-                    "src/main.cpp", "src/latest_frame_camera.cpp",
+                    "g++", "-std=c++11", "-pthread", "-fPIC", "-I.", "-Iinclude",
+                    "src/main.cpp", "src/dashboard.cpp", "src/latest_frame_camera.cpp",
                     "src/rknn_detector.cpp", "src/receiver_client.cpp", str(stub),
-                    "-o", str(Path(directory) / "camera_detect"), *flags,
+                    "-o", str(Path(directory) / "camera_detect"), *flags, *qt_flags,
                 ],
                 cwd=ROOT,
                 capture_output=True,

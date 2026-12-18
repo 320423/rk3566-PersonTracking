@@ -3,11 +3,17 @@
         {
             "name": "WSL",
             "compilerPath": "/usr/bin/g++",
+            "compilerArgs": ["-fPIC", "-pthread"],
             "intelliSenseMode": "linux-gcc-x64",
             "cppStandard": "c++11",
             "includePath": [
                 "${workspaceFolder}/include",
-                "/usr/include/opencv4"
+                "/usr/include/opencv4",
+                "/usr/include/x86_64-linux-gnu/qt5",
+                "/usr/include/x86_64-linux-gnu/qt5/QtCore",
+                "/usr/include/x86_64-linux-gnu/qt5/QtDBus",
+                "/usr/include/x86_64-linux-gnu/qt5/QtGui",
+                "/usr/include/x86_64-linux-gnu/qt5/QtWidgets"
             ]
         }
     ],
