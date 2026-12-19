@@ -1,6 +1,3 @@
-# WEVST 开发工作区
-
-本目录 `/home/rong_yuhang/lubancat/WEVST` 是项目的开发工作区。Windows 上原工程目录暂时保留作迁移前备份，后续源码修改应在这里进行，并在 VS Code 中使用 Remote - WSL 打开本目录。
 
 ## 目录内容
 
@@ -14,16 +11,6 @@
 - `Scrip/`：网页启动、板端启动和同步编译脚本。
 - `models/`、`official/`、`board/`：模型与测试素材、官方参考代码、板端配置文件。
 - 根目录中的项目章程、技术方案和测试说明：项目文档。
-
-## 开发与部署
-
-VS Code 中按 `Ctrl+Shift+B` 可运行 C++ 语法检查。它只检查代码，不会生成板端程序：WSL 是 x86_64 环境，没有鲁班猫所需的 ARM RKNN 运行库。
-
-Qt 界面编译需要 `qtbase5-dev` 和 `pkg-config`；在板卡及进行 C++ 检查的 WSL 环境安装：
-
-```bash
-sudo apt-get install qtbase5-dev pkg-config dbus libglib2.0-bin
-```
 
 板卡使用 `fonts-noto-cjk` 显示中文。在 1024×600 的 HDMI 屏幕上，左侧将 640×480 画面等比放大至 768×576。右栏显示采集和连接状态、检测帧率、NPU 耗时、目标数量及各目标的类别和置信度。鼠标悬停在接收端状态或 NPU 耗时上，可分别查看接收地址和模型文件名。
 
