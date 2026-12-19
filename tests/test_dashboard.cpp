@@ -5,6 +5,7 @@
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPixmap>
 #include <QPainter>
 #include <QProcess>
@@ -70,6 +71,66 @@ int main(int argc, char** argv) {
     assert(displayed.width() * displayed.height() * 3 >= dashboard.width() * dashboard.height() * 2);
   }
   savePreview(dashboard, "/tmp/wevst-dashboard.png");
+  AlarmState alarm;
+  int requests = 0;
+  dashboard.alarmRequested = [&](const AlarmConfig& request) {
+    ++requests;
+    alarm.config = request;
+    ++alarm.config.revision;
+    alarm.active = false;
+  };
+  auto* toggle = dashboard.findChild<QPushButton*>("alarmToggle");
+  auto* edit = dashboard.findChild<QPushButton*>("alarmEdit");
+  auto* clear = dashboard.findChild<QPushButton*>("alarmClear");
+  auto present = [&] {
+    dashboard.updateFrame(frame, {"person #1  38.0%"}, 9, 85, false, alarm);
+    app.processEvents();
+  };
+  assert(toggle && edit && clear && clear->isEnabled() && !toggle->isChecked());
+  toggle->click();
+  assert(requests == 1 && alarm.config.enabled && !toggle->isEnabled());
+  present();
+  assert(toggle->isChecked() && toggle->isEnabled());
+  edit->click();
+  auto drag = [&](QPoint from, QPoint to) {
+    QMouseEvent press(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(preview, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(preview, &release);
+  };
+  drag({100, 100}, {101, 103});
+  assert(edit->isChecked() && !clear->isEnabled() && requests == 1);
+  const auto origin = preview->rect().center() - displayed.rect().center();
+  drag(origin + QPoint(displayed.width() * 3 / 4 - 1, displayed.height() * 3 / 4 - 1),
+       origin + QPoint(displayed.width() / 4, displayed.height() / 4));
+  assert(!edit->isChecked() && requests == 2);
+  const auto& zone = alarm.config.zone;
+  assert(std::abs(zone.left - 250) <= 3 && std::abs(zone.top - 250) <= 3);
+  assert(std::abs(zone.right - 750) <= 3 && std::abs(zone.bottom - 750) <= 3);
+  alarm.active = true;
+  present();
+  assert(toggle->text() == "关闭警报");
+  savePreview(dashboard, "/tmp/wevst-dashboard-alarm.png");
+  toggle->click();
+  present();
+  assert(!alarm.config.enabled && !toggle->isChecked() && requests == 3);
+  edit->click();
+  edit->click();
+  assert(clear->isEnabled() && requests == 3 && !zone.empty());
+  clear->click();
+  assert(!clear->isEnabled() && requests == 4 && zone.empty());
+  present();
+  assert(!toggle->isEnabled() && !clear->isEnabled() && edit->isEnabled());
+  edit->click();
+  drag({100, 100}, {250, 250});
+  present();
+  assert(zone.valid() && !alarm.config.enabled && toggle->isEnabled() && clear->isEnabled());
+  toggle->click();
+  alarm.active = true;
+  present();
+  clear->click();
+  present();
+  assert(!alarm.active && !alarm.config.enabled && zone.empty() && !toggle->isEnabled());
 
   dashboard.updateFrame(frame, QStringList(), 4.0, 140.0, false);
   assert(dashboard.findChild<QLabel*>("receiverStatus")->text() == "本地运行");
@@ -90,6 +151,7 @@ int main(int argc, char** argv) {
   restoreFromDesktop(dashboard);
 
   dashboard.showError("测试错误：摄像头已停止");
+  assert(!toggle->isEnabled() && !edit->isEnabled() && !clear->isEnabled());
   assert(dashboard.findChild<QLabel*>("cameraStatus")->text() == "采集停止");
   assert(dashboard.findChild<QLabel*>("inferenceFpsValue")->text() == "—");
   assert(dashboard.findChild<QLabel*>("videoPreview")->text().contains("测试错误"));

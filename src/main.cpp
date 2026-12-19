@@ -12,6 +12,7 @@
 #include <QFont>
 #include <QPainter>
 #include <QPen>
+#include <QSettings>
 #include <QStringList>
 #include <QTimer>
 #include <QWindow>
@@ -19,7 +20,9 @@
 #include <opencv2/imgproc.hpp>
 
 #include "dashboard.h"
+#include "intrusion_alarm.h"
 #include "latest_frame_camera.h"
+#include "person_tracker.h"
 #include "receiver_client.h"
 #include "rknn_detector.h"
 
@@ -46,10 +49,18 @@ int main(int argc, char** argv) {
     double fps = 0;
     double npu_ms = 0;
     bool connected = false;
+    AlarmState alarm;
     bool ready = false;
     QString error;
   } latest;
   std::mutex mutex;
+  AlarmConfig local_request;
+  bool local_pending = false;
+  dashboard.alarmRequested = [&](const AlarmConfig& request) {
+    std::lock_guard<std::mutex> lock(mutex);
+    local_request = request;
+    local_pending = true;
+  };
   LatestFrameCamera camera;
   std::mutex camera_lifecycle;
   std::atomic<bool> running{true};
@@ -79,6 +90,14 @@ int main(int argc, char** argv) {
       cv::Mat frame;
       std::vector<uchar> jpeg;
       std::vector<Detection> detections;
+      PersonTracker tracker;
+      // 持久化警戒区，程序每次启动均先关闭警报。
+      QSettings settings(QSettings::IniFormat, QSettings::UserScope, "WEVST", "monitor");
+      const auto saved = settings.value("alarm/zone").toList();
+      AlarmZone zone = AlarmConfig().zone;
+      if (saved.size() == 4)
+        zone = {saved[0].toInt(), saved[1].toInt(), saved[2].toInt(), saved[3].toInt()};
+      IntrusionAlarm alarm(zone);
       QImage output;
       QFont font("Noto Sans CJK SC", 10);
       font.setBold(true);
@@ -88,13 +107,34 @@ int main(int argc, char** argv) {
       uint64_t frame_id = 0;
       while (running && camera.next(frame, jpeg)) {
         if (frame.empty()) continue;
+        const auto frame_time = PersonTracker::Clock::now();
         DetectTimings timings;
         if (!detector.detect(frame, detections, timings)) {
           fail("模型推理失败，请检查终端日志");
           break;
         }
-        // 先发送原始 JPEG 和同帧结果，Qt 叠框不改变网页图像或协议。
-        receiver.send_frame(frame_id++, jpeg, detections);
+        // 窗口最小化后仍跟踪人员，HDMI 和网页共用同一组编号和预测。
+        const auto predictions = tracker.update(detections, frame.size(), frame_time);
+        const auto old_zone = alarm.state().config.zone;
+        {
+          std::lock_guard<std::mutex> lock(mutex);
+          if (local_pending) {
+            alarm.configure(local_request);
+            local_pending = false;
+          }
+        }
+        AlarmConfig remote_request;
+        if (receiver.poll_alarm(remote_request)) alarm.configure(remote_request);
+        const auto& state = alarm.state();
+        const auto& z = state.config.zone;
+        if (!(z == old_zone)) {
+          settings.setValue("alarm/zone", QVariantList{z.left, z.top, z.right, z.bottom});
+          settings.sync();
+          if (settings.status() != QSettings::NoError)
+            std::fprintf(stderr, "Failed to persist alarm zone\n");
+        }
+        alarm.update(detections, frame.size(), frame_time);
+        receiver.send_frame(frame_id++, jpeg, detections, predictions, state);
         ++frames;
         const auto now = std::chrono::steady_clock::now();
         const double elapsed = std::chrono::duration<double>(now - last_report).count();
@@ -118,17 +158,30 @@ int main(int argc, char** argv) {
         QPainter painter(&output);
         painter.setFont(font);
         QStringList rows;
-        for (const auto& item : detections) {
-          const QString name = QString::fromStdString(detector.label(item.class_id));
-          painter.setPen(QPen(QColor("#b2e875"), 2));
-          painter.drawRect(item.box.x, item.box.y, item.box.width, item.box.height);
-          const QString title = QString("%1  %2%").arg(name).arg(item.score * 100.0, 0, 'f', 0);
-          const QRect badge(item.box.x, std::max(0, item.box.y - 25),
-                            painter.fontMetrics().horizontalAdvance(title) + 18, 23);
-          painter.fillRect(badge, QColor("#b2e875"));
+        auto draw = [&](const cv::Rect& box, const QString& title, bool predicted) {
+          const QColor color(predicted ? "#ffb454" : "#b2e875");
+          painter.setPen(QPen(color, 2, predicted ? Qt::DashLine : Qt::SolidLine));
+          painter.drawRect(box.x, box.y, box.width, box.height);
+          const int width = painter.fontMetrics().horizontalAdvance(title) + 18;
+          const QRect badge(std::max(0, std::min(box.x, frame.cols - width)),
+                            std::max(0, std::min(box.y - 25, frame.rows - 23)), width, 23);
+          painter.fillRect(badge, color);
           painter.setPen(QColor("#142013"));
           painter.drawText(badge.adjusted(9, 0, -5, 0), Qt::AlignVCenter, title);
-          rows << QString("%1   %2%").arg(name).arg(item.score * 100.0, 0, 'f', 1);
+          rows << title;
+        };
+        for (const auto& item : detections) {
+          QString name = QString::fromStdString(detector.label(item.class_id));
+          if (item.track_id) name += QString(" #%1").arg(item.track_id);
+          draw(item.box, QString("%1  %2%").arg(name).arg(item.score * 100.0, 0, 'f', 1), false);
+          if (state.config.enabled && item.class_id == 0 && item.track_id) {
+            const auto foot = IntrusionAlarm::foot(item.box, frame.size());
+            painter.setPen(QPen(QColor("#45d7cd"), 7, Qt::SolidLine, Qt::RoundCap));
+            painter.drawPoint(foot.x, foot.y);
+          }
+        }
+        for (const auto& item : predictions) {
+          draw(item.box, QString("person #%1  预测").arg(item.track_id), true);
         }
         painter.end();
         std::lock_guard<std::mutex> lock(mutex);
@@ -137,6 +190,7 @@ int main(int argc, char** argv) {
         latest.fps = fps;
         latest.npu_ms = timings.npu_ms;
         latest.connected = receiver.is_connected();
+        latest.alarm = state;
         latest.ready = true;
       }
       if (running) {
@@ -167,7 +221,7 @@ int main(int argc, char** argv) {
       refresh.stop();
     } else {
       dashboard.updateFrame(snapshot.frame, snapshot.rows, snapshot.fps,
-                            snapshot.npu_ms, snapshot.connected);
+                            snapshot.npu_ms, snapshot.connected, snapshot.alarm);
     }
   });
   refresh.start(33);

@@ -3,7 +3,7 @@ QT_MODULES = Qt5Widgets Qt5DBus
 CXXFLAGS = -O2 -std=c++11 -pthread -fPIC -Iinclude -I/usr/include/opencv4 $(shell pkg-config --cflags $(QT_MODULES))
 LDLIBS = -lopencv_dnn -lopencv_imgcodecs -lopencv_imgproc -lopencv_videoio -lopencv_core -lrknnrt $(shell pkg-config --libs $(QT_MODULES))
 
-SOURCES = src/main.cpp src/dashboard.cpp src/latest_frame_camera.cpp src/rknn_detector.cpp src/receiver_client.cpp
+SOURCES = src/main.cpp src/dashboard.cpp src/latest_frame_camera.cpp src/rknn_detector.cpp src/person_tracker.cpp src/intrusion_alarm.cpp src/receiver_client.cpp
 OBJECTS = $(SOURCES:src/%.cpp=build/%.o)
 
 .DELETE_ON_ERROR:

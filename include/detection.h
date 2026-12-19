@@ -10,15 +10,25 @@
 #define WEVST_DETECTION_H
 
 #include <cstddef>
+#include <cstdint>
 
 #include <opencv2/core.hpp>
 
 // 一个 Detection 对应一个目标；坐标始终使用摄像头原始画面的像素单位。
-// struct 的成员默认公开，入口层和网络层可直接读取这三个字段。
 struct Detection {
+  Detection(int id, float confidence, cv::Rect rect)
+      : class_id(id), score(confidence), box(rect) {}
+
   int class_id;  // 类别编号，对应标签文件的行号。
   float score;   // 目标概率与类别概率相乘后的置信度。
   cv::Rect box;  // 左上角 x/y 与宽高；由模型坐标缩放回原画面。
+  uint64_t track_id = 0;  // 跟踪器填写，0 表示未关联。
+};
+
+// 只在已确认的人员轨迹漏检时产生，和本帧的真实检测分开传递。
+struct PersonPrediction {
+  uint64_t track_id;
+  cv::Rect box;
 };
 
 // detect() 成功时填写这些指标，耗时单位为毫秒；主程序只负责显示和打印。

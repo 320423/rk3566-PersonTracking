@@ -14,8 +14,9 @@
 #include <opencv2/core.hpp>
 
 #include "detection.h"
+#include "intrusion_alarm.h"
 
-// 只负责 TCP 连接和现有的“长度 + JSON + JPEG”帧协议。
+// 复用同一个 TCP 连接发送视频帧、接收警报配置。
 // 断线后停止发送；检测与 HDMI 显示仍由主程序继续执行。
 class ReceiverClient {
  public:
@@ -29,13 +30,19 @@ class ReceiverClient {
   // host 可以是 IP 或主机名；port 是端口字符串。连接失败返回 false。
   bool connect_to(const char* host, const char* port);
   bool is_connected() const { return fd_ >= 0; }
+  // 从同一 TCP 连接非阻塞地接收警报配置，旧接收端无需回传。
+  bool poll_alarm(AlarmConfig& config);
   // 原样发送摄像头 JPEG，并附带同一帧的检测框；不进行二次压缩。
   void send_frame(uint64_t frame_id, const std::vector<uchar>& jpeg,
-                  const std::vector<Detection>& detections);
+                  const std::vector<Detection>& detections,
+                  const std::vector<PersonPrediction>& predictions = {},
+                  const AlarmState& alarm = {});
 
  private:
   // fd_ 是网络连接编号；-1 表示当前没有连接。
   int fd_ = -1;
+  uint32_t command_[7]{};
+  size_t command_bytes_ = 0;
 };
 
 #endif

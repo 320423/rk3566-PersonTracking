@@ -40,7 +40,8 @@ class AppLinkTest(unittest.TestCase):
                 [
                     "g++", "-std=c++11", "-pthread", "-fPIC", "-I.", "-Iinclude",
                     "src/main.cpp", "src/dashboard.cpp", "src/latest_frame_camera.cpp",
-                    "src/rknn_detector.cpp", "src/receiver_client.cpp", str(stub),
+                    "src/rknn_detector.cpp", "src/person_tracker.cpp", "src/intrusion_alarm.cpp",
+                    "src/receiver_client.cpp", str(stub),
                     "-o", str(Path(directory) / "camera_detect"), *flags, *qt_flags,
                 ],
                 cwd=ROOT,
